@@ -19,6 +19,10 @@ def send_telegram(text: str, token: str, chat_id: str, timeout: float = 20.0) ->
         )
         response.raise_for_status()
         return True
+    except httpx.HTTPStatusError as exc:
+        # Não logar a URL: ela contém o token do bot.
+        log.error("Telegram respondeu HTTP %s", exc.response.status_code)
+        return False
     except httpx.HTTPError as exc:
-        log.error("Falha ao enviar mensagem no Telegram: %s", exc)
+        log.error("Falha de rede ao enviar mensagem no Telegram (%s)", type(exc).__name__)
         return False

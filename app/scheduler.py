@@ -34,6 +34,9 @@ def job_alerts() -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx loga URLs em INFO; a URL do Telegram contém o token do bot.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     init_db()
     settings = get_settings()
     scheduler = BlockingScheduler()

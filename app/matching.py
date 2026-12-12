@@ -7,6 +7,26 @@ from sqlalchemy.orm import Session
 
 from app.models import Product
 
+# Primeiro token típico de acessório/peça, não do produto principal.
+_ACCESSORY_HEADS = {
+    "adaptador",
+    "bandeja",
+    "cabo",
+    "capa",
+    "carregador",
+    "cesto",
+    "controle",
+    "filtro",
+    "gaveta",
+    "kit",
+    "organizador",
+    "peca",
+    "pelicula",
+    "prateleira",
+    "protetor",
+    "suporte",
+}
+
 
 def normalize_title(title: str) -> str:
     """Minúsculas, sem acentos e sem pontuação, para comparação de títulos."""
@@ -51,7 +71,14 @@ def extract_gtin(text: str | None) -> str | None:
 
 
 def title_similarity(first: str, second: str) -> float:
-    return fuzz.token_set_ratio(normalize_title(first), normalize_title(second))
+    tokens_a = normalize_title(first).split()
+    tokens_b = normalize_title(second).split()
+    if not tokens_a or not tokens_b:
+        return 0.0
+    # Evita casar acessório ("capa para geladeira...") com o produto em si.
+    if (tokens_a[0] in _ACCESSORY_HEADS) != (tokens_b[0] in _ACCESSORY_HEADS):
+        return 0.0
+    return fuzz.token_set_ratio(" ".join(tokens_a), " ".join(tokens_b))
 
 
 def find_product(

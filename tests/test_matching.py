@@ -27,3 +27,18 @@ def test_title_similarity():
         > 70
     )
     assert title_similarity("Geladeira Frost Free 400L", "Fone Bluetooth Sony") < 40
+
+
+def test_title_similarity_rejects_accessory():
+    assert (
+        title_similarity(
+            "capa para geladeira frost free 400l inox", "geladeira frost free 400l inox"
+        )
+        == 0
+    )
+    assert (
+        title_similarity(
+            "controle remoto para tv 50 polegadas", "tv 50 polegadas 4k"
+        )
+        == 0
+    )

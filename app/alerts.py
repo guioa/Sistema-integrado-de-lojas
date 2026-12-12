@@ -11,7 +11,11 @@ from app.notifier import send_telegram
 
 
 def latest_snapshots_by_store(session: Session, product_id: int) -> dict[str, PriceSnapshot]:
-    """Último snapshot disponível de cada loja para o produto."""
+    """Último snapshot disponível de cada loja para o produto.
+
+    Prefere o snapshot mais recente com frete conhecido; se a loja nunca cotou
+    frete, usa o mais recente mesmo assim (frete aparece como não cotado).
+    """
     rows = session.execute(
         select(Listing.store, PriceSnapshot)
         .join(PriceSnapshot, PriceSnapshot.listing_id == Listing.id)
@@ -20,7 +24,11 @@ def latest_snapshots_by_store(session: Session, product_id: int) -> dict[str, Pr
     ).all()
     latest: dict[str, PriceSnapshot] = {}
     for store, snapshot in rows:
-        latest.setdefault(store, snapshot)
+        current = latest.get(store)
+        if current is None:
+            latest[store] = snapshot
+        elif current.shipping_cost is None and snapshot.shipping_cost is not None:
+            latest[store] = snapshot
     return latest
 
 
@@ -68,6 +76,14 @@ def check_watch_item(session: Session, watch: WatchItem, settings: Settings) -> 
     latest = latest_snapshots_by_store(session, product.id)
     totals = {store: snapshot.total for store, snapshot in latest.items()}
     created: list[Alert] = []
+    unknown_shipping = sorted(
+        store for store, snapshot in latest.items() if snapshot.shipping_cost is None
+    )
+    note = (
+        f"\nAtenção: frete não cotado em {', '.join(unknown_shipping)}"
+        if unknown_shipping
+        else ""
+    )
 
     if len(totals) >= 2:
         median_total = median(totals.values())
@@ -86,6 +102,7 @@ def check_watch_item(session: Session, watch: WatchItem, settings: Settings) -> 
                 f"Mais barato: {cheapest_store} por R$ {cheapest_total:.2f}\n"
                 f"Mediana das lojas: R$ {median_total:.2f}\n"
                 f"Economia estimada: R$ {savings:.2f} ({pct:.1f}% abaixo da mediana)"
+                f"{note}"
             )
             created.append(
                 _new_alert(
@@ -118,6 +135,7 @@ def check_watch_item(session: Session, watch: WatchItem, settings: Settings) -> 
                 f"Mais barato: {cheapest_store} por R$ {cheapest_total:.2f}\n"
                 f"Mínimo anterior: R$ {history:.2f}\n"
                 f"Queda: {pct:.1f}%"
+                f"{note}"
             )
             created.append(
                 _new_alert(
@@ -137,18 +155,36 @@ def check_watch_item(session: Session, watch: WatchItem, settings: Settings) -> 
     return created
 
 
+def _send_pending_alerts(session: Session, settings: Settings) -> int:
+    """Reenvia alertas pendentes (falhas transitórias do Telegram são retentadas)."""
+    if not (settings.telegram_bot_token and settings.telegram_chat_id):
+        return 0
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    pending = session.scalars(
+        select(Alert)
+        .where(Alert.sent.is_(False), Alert.created_at >= since)
+        .order_by(Alert.created_at)
+        .limit(50)
+    ).all()
+    sent = 0
+    for alert in pending:
+        if send_telegram(
+            alert.message, settings.telegram_bot_token, settings.telegram_chat_id
+        ):
+            alert.sent = True
+            alert.sent_at = datetime.now(timezone.utc)
+            sent += 1
+    session.commit()
+    return sent
+
+
 def run_alert_check(session: Session, settings: Settings) -> int:
     """Avalia todos os itens monitorados, persiste e envia alertas pendentes."""
     total = 0
     watches = session.scalars(select(WatchItem).where(WatchItem.active.is_(True))).all()
     for watch in watches:
-        alerts = check_watch_item(session, watch, settings)
-        session.flush()
-        for alert in alerts:
-            alert.sent = send_telegram(
-                alert.message, settings.telegram_bot_token, settings.telegram_chat_id
-            )
-            alert.sent_at = datetime.now(timezone.utc) if alert.sent else None
-        total += len(alerts)
+        total += len(check_watch_item(session, watch, settings))
+    # Commit antes do HTTP: não segura o lock de escrita durante o envio.
     session.commit()
+    _send_pending_alerts(session, settings)
     return total

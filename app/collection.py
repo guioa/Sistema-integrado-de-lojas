@@ -18,7 +18,11 @@ log = logging.getLogger(__name__)
 
 
 def pick_best_offer(offers: list[Offer], product: Product, settings: Settings) -> Offer | None:
-    """Escolhe a oferta mais barata que realmente corresponde ao produto."""
+    """Escolhe a oferta mais barata que realmente corresponde ao produto.
+
+    Prefere ofertas disponíveis; se todas estiverem esgotadas, registra a mais
+    barata mesmo assim (sinal de que o produto saiu de linha).
+    """
     candidates: list[tuple[float, Offer]] = []
     for offer in offers:
         if product.ean and offer.ean:
@@ -31,7 +35,9 @@ def pick_best_offer(offers: list[Offer], product: Product, settings: Settings) -
             candidates.append((score, offer))
     if not candidates:
         return None
-    return min(candidates, key=lambda pair: pair[1].price)[1]
+    available = [pair for pair in candidates if pair[1].available]
+    pool = available or candidates
+    return min(pool, key=lambda pair: pair[1].price)[1]
 
 
 def _get_or_create_listing(session: Session, product: Product, offer: Offer) -> Listing:
@@ -48,7 +54,6 @@ def _get_or_create_listing(session: Session, product: Product, offer: Offer) -> 
             title=offer.title,
         )
         session.add(listing)
-        session.flush()
     listing.url = offer.url or listing.url
     listing.title = offer.title or listing.title
     listing.available = offer.available
@@ -65,8 +70,7 @@ async def record_offer(
     settings: Settings,
 ) -> PriceSnapshot:
     """Grava um snapshot com o preço total (cupom + frete + imposto)."""
-    listing = _get_or_create_listing(session, product, offer)
-
+    # I/O de rede antes de abrir transação de escrita.
     shipping = offer.shipping
     if shipping is None:
         quote = await adapter.shipping(offer, cep)
@@ -82,8 +86,9 @@ async def record_offer(
     )
     breakdown = build_breakdown(offer.price, shipping or Decimal("0"), to_rule(coupon), tax)
 
+    listing = _get_or_create_listing(session, product, offer)
     snapshot = PriceSnapshot(
-        listing_id=listing.id,
+        listing=listing,
         price=breakdown.price,
         list_price=offer.list_price,
         coupon_code=coupon.code if coupon else None,
@@ -113,16 +118,16 @@ async def collect_product(
     for adapter in adapters.values():
         try:
             offers = await adapter.search(product.name)
+            best = pick_best_offer(offers, product, settings)
+            if best is None:
+                log.info("Nenhuma oferta correspondente em %s", adapter.name)
+                continue
+            await record_offer(session, adapter, best, product, cep, settings)
+            session.commit()
+            recorded += 1
         except Exception:  # noqa: BLE001 - uma loja fora do ar não deve parar as outras
-            log.exception("Falha ao buscar ofertas em %s", adapter.name)
-            continue
-        best = pick_best_offer(offers, product, settings)
-        if best is None:
-            log.info("Nenhuma oferta correspondente em %s", adapter.name)
-            continue
-        await record_offer(session, adapter, best, product, cep, settings)
-        recorded += 1
-    session.commit()
+            session.rollback()
+            log.exception("Falha ao coletar ofertas em %s", adapter.name)
     return recorded
 
 

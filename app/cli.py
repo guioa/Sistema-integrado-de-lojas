@@ -2,7 +2,7 @@ import argparse
 import asyncio
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -21,6 +21,14 @@ def _session():
     return SessionLocal()
 
 
+def _parse_local_datetime(value: str) -> datetime:
+    """Aceita ISO com ou sem timezone; sem timezone assume horário local."""
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.astimezone()
+    return parsed.astimezone(timezone.utc)
+
+
 def cmd_init_db(args: argparse.Namespace) -> None:
     init_db()
     print("Banco inicializado.")
@@ -36,12 +44,18 @@ def cmd_add(args: argparse.Namespace) -> None:
             product = Product(name=args.query, brand=args.brand, ean=ean, category=args.category)
             session.add(product)
             session.flush()
-        watch = WatchItem(
-            product_id=product.id,
-            target_total_price=Decimal(args.target) if args.target else None,
-            cep=args.cep,
+        watch = session.scalar(
+            select(WatchItem).where(
+                WatchItem.product_id == product.id, WatchItem.active.is_(True)
+            )
         )
-        session.add(watch)
+        if watch is None:
+            watch = WatchItem(product_id=product.id)
+            session.add(watch)
+        if args.target:
+            watch.target_total_price = Decimal(args.target)
+        if args.cep:
+            watch.cep = args.cep
         session.commit()
         print(f"Produto #{product.id} adicionado à watchlist: {product.name}")
         count = asyncio.run(collect_product(session, product, settings))
@@ -126,7 +140,7 @@ def cmd_coupon(args: argparse.Namespace) -> None:
     session = _session()
     try:
         if args.coupon_action == "add":
-            valid_to = datetime.fromisoformat(args.valid_to) if args.valid_to else None
+            valid_to = _parse_local_datetime(args.valid_to) if args.valid_to else None
             coupon = add_coupon(
                 session,
                 store=args.store,
