@@ -14,4 +14,4 @@ data/
 
 # Ferramentas
 .pytest_cache/
-.streamlit/
+.streamlit/secrets.toml
