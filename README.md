@@ -13,14 +13,14 @@ API, dashboard e agendador.
 | Loja | Adaptador | Fonte |
 | --- | --- | --- |
 | Mercado Livre | `mercadolivre` | API oficial (requer `SIL_ML_ACCESS_TOKEN`) |
+| Americanas | `americanas` | GraphQL pública da vitrine (VTEX) |
 | Carrefour | `carrefour` | busca inteligente VTEX IO (pública) |
+| KaBuM | `kabum` | catálogo JSON embutido na busca |
+| AliExpress | `aliexpress` | JSON embutido na busca |
 | Amazon BR | pendente | PA-API / scraping |
 | Shopee | pendente | API de afiliados / scraping |
 | Magazine Luiza | pendente | scraping |
 | Casas Bahia | pendente | scraping |
-| Americanas | pendente | scraping |
-| AliExpress | pendente | API de afiliados |
-| KaBuM | pendente | scraping |
 | Fast Shop | pendente | scraping |
 
 ## Requisitos
