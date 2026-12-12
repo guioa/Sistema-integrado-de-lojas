@@ -1,11 +1,25 @@
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+import re
 
 CENT = Decimal("0.01")
 
 
 def money(value: Decimal | int | float | str) -> Decimal:
     return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def parse_brl(text: str | None) -> Decimal | None:
+    """Converte texto de preço brasileiro ('R$ 1.234,56') em Decimal."""
+    if not text:
+        return None
+    match = re.search(r"(\d[\d\.]*,\d{2})", text)
+    if match:
+        return money(match.group(1).replace(".", "").replace(",", "."))
+    match = re.search(r"(\d[\d\.]*)", text)
+    if match:
+        return money(match.group(1).replace(".", ""))
+    return None
 
 
 @dataclass(frozen=True)

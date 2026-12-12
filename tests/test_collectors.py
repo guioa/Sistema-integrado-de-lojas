@@ -5,6 +5,7 @@ from app.collectors.aliexpress import (
     extract_json_object,
     offers_from_aliexpress_html,
 )
+from app.collectors.amazon import offers_from_amazon_html
 from app.collectors.americanas import offers_from_americanas
 from app.collectors.kabum import offers_from_kabum_catalog, offers_from_kabum_html
 
@@ -122,3 +123,25 @@ def test_aliexpress_extract_json_object():
     start = text.find("{")
     assert extract_json_object(text, start) == '{"a": {"b": "}"}}'
     assert extract_json_object("sem chaves", 0) is None
+
+
+def test_amazon_html_mapping():
+    html = """
+    <div data-component-type="s-search-result" data-asin="B0123ABC">
+      <h2>Geladeira Teste 400L</h2>
+      <span class="a-price"><span class="a-offscreen">R$ 2.146,90</span></span>
+      <span class="a-text-price"><span class="a-offscreen">R$ 2.259,90</span></span>
+    </div>
+    <div data-component-type="s-search-result" data-asin="SEMPRECO">
+      <h2>Sem preco</h2>
+    </div>
+    """
+    offers = offers_from_amazon_html(html)
+    assert len(offers) == 1
+    offer = offers[0]
+    assert offer.store == "amazon"
+    assert offer.price == Decimal("2146.90")
+    assert offer.list_price == Decimal("2259.90")
+    assert offer.url == "https://www.amazon.com.br/dp/B0123ABC"
+    assert offer.sku == "B0123ABC"
+    assert offer.available is True

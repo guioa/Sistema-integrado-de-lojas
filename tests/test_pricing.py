@@ -1,6 +1,14 @@
 from decimal import Decimal
 
-from app.pricing import CouponRule, build_breakdown, coupon_effects, estimate_tax
+from app.pricing import CouponRule, build_breakdown, coupon_effects, estimate_tax, parse_brl
+
+
+def test_parse_brl():
+    assert parse_brl("R$ 2.146,90") == Decimal("2146.90")
+    assert parse_brl("R$\xa01.234,56") == Decimal("1234.56")
+    assert parse_brl("1234") == Decimal("1234.00")
+    assert parse_brl("sem preco") is None
+    assert parse_brl(None) is None
 
 
 def test_coupon_percent():

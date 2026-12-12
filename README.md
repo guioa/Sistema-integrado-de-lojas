@@ -17,10 +17,10 @@ API, dashboard e agendador.
 | Carrefour | `carrefour` | busca inteligente VTEX IO (pública) |
 | KaBuM | `kabum` | catálogo JSON embutido na busca |
 | AliExpress | `aliexpress` | JSON embutido na busca |
-| Amazon BR | pendente | PA-API / scraping |
+| Amazon BR | `amazon` | navegador headless (Playwright) |
 | Shopee | pendente | API de afiliados / scraping |
-| Magazine Luiza | pendente | scraping |
-| Casas Bahia | pendente | scraping |
+| Magazine Luiza | pendente | scraping (antibot bloqueia) |
+| Casas Bahia | pendente | scraping (antibot bloqueia) |
 | Fast Shop | pendente | scraping |
 
 ## Requisitos
