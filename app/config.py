@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     )
 
     ml_access_token: str = ""
+    ml_client_id: str = ""
+    ml_client_secret: str = ""
+    ml_refresh_token: str = ""
 
     imported_stores: str = "aliexpress,shopee"
     import_tax_pct: float = 60.0

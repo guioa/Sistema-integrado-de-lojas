@@ -86,6 +86,41 @@ def cmd_check_alerts(args: argparse.Namespace) -> None:
         session.close()
 
 
+def cmd_doctor(args: argparse.Namespace) -> None:
+    from app.doctor import run_doctor
+
+    raise SystemExit(run_doctor())
+
+
+def cmd_ml_login(args: argparse.Namespace) -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    from app.ml_auth import authorization_url, exchange_code
+
+    settings = get_settings()
+    if not (settings.ml_client_id and settings.ml_client_secret):
+        print("Configure SIL_ML_CLIENT_ID e SIL_ML_CLIENT_SECRET no .env antes de autorizar.")
+        return
+    session = _session()
+    try:
+        code = args.code
+        if not code:
+            url = authorization_url(settings, args.redirect_uri)
+            print("1) Abra a URL abaixo no navegador e autorize o app:")
+            print(url)
+            print("2) Voce sera redirecionado; copie o parametro 'code' da URL final.")
+            code = input("Cole o code (ou a URL completa): ").strip()
+        if "code=" in code:
+            code = parse_qs(urlparse(code).query).get("code", [code])[0]
+        if not code:
+            print("Nenhum code informado.")
+            return
+        exchange_code(session, settings, code, args.redirect_uri)
+        print("Autorizado! O token do Mercado Livre sera renovado automaticamente.")
+    finally:
+        session.close()
+
+
 def cmd_list(args: argparse.Namespace) -> None:
     session = _session()
     try:
@@ -221,6 +256,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     alerts = sub.add_parser("check-alerts", help="Avalia regras e envia alertas")
     alerts.set_defaults(func=cmd_check_alerts)
+
+    doctor = sub.add_parser("doctor", help="Diagnostica banco, tokens e lojas")
+    doctor.set_defaults(func=cmd_doctor)
+
+    ml_login = sub.add_parser("ml-login", help="Autoriza o Mercado Livre (OAuth)")
+    ml_login.add_argument("--redirect-uri", default="http://localhost:8080/callback")
+    ml_login.add_argument("--code", help="Code da autorizacao (se ja tiver)")
+    ml_login.set_defaults(func=cmd_ml_login)
 
     listing = sub.add_parser("list", help="Mostra a watchlist com os últimos totais")
     listing.set_defaults(func=cmd_list)

@@ -109,7 +109,7 @@ async def collect_product(
     adapters: dict[str, StoreAdapter] | None = None,
 ) -> int:
     """Coleta ofertas do produto em todas as lojas e registra snapshots."""
-    adapters = adapters or get_adapters(settings)
+    adapters = adapters or get_adapters(settings, session)
     watch = session.scalar(
         select(WatchItem).where(WatchItem.product_id == product.id, WatchItem.active.is_(True))
     )
@@ -134,7 +134,7 @@ async def collect_product(
 async def collect_watchlist(
     session: Session, settings: Settings, adapters: dict[str, StoreAdapter] | None = None
 ) -> int:
-    adapters = adapters or get_adapters(settings)
+    adapters = adapters or get_adapters(settings, session)
     total = 0
     watches = session.scalars(select(WatchItem).where(WatchItem.active.is_(True))).all()
     for watch in watches:

@@ -79,6 +79,12 @@ def add_product() -> None:
     )
 
 
+def diagnose() -> None:
+    from app.doctor import run_doctor
+
+    run_doctor()
+
+
 MENU = """
 ==== Sistema Integrado de Lojas ====
 1 - Abrir dashboard (navegador)
@@ -86,6 +92,7 @@ MENU = """
 3 - Coletar precos agora
 4 - Listar produtos monitorados
 5 - Adicionar produto
+6 - Diagnostico (tokens e lojas)
 0 - Sair
 """
 
@@ -107,6 +114,8 @@ def menu() -> None:
                 list_products()
             elif choice == "5":
                 add_product()
+            elif choice == "6":
+                diagnose()
             else:
                 print("Opcao invalida.")
         except KeyboardInterrupt:

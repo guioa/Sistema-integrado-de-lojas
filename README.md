@@ -56,6 +56,8 @@ sil list
 sil collect
 sil check-alerts
 sil coupon add --store mercadolivre --code CUPOM10 --type percent --value 10 --min 100
+sil ml-login     # autoriza o Mercado Livre (renovação automática)
+sil doctor       # diagnostico de tokens, banco e lojas
 sil serve        # API em http://127.0.0.1:8000/docs
 sil dashboard    # dashboard Streamlit
 sil scheduler    # coleta periódica + alertas

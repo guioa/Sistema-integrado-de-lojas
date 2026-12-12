@@ -4,15 +4,21 @@ from app.collectors.vtex import VtexAdapter
 from app.config import Settings
 
 
-def get_adapters(settings: Settings) -> dict[str, StoreAdapter]:
+def get_adapters(settings: Settings, session=None) -> dict[str, StoreAdapter]:
     """Adaptadores das lojas implementadas.
 
-    Pendentes (Fase 2): Amazon BR, Shopee, Magazine Luiza, Casas Bahia,
-    Americanas, AliExpress, KaBuM e Fast Shop.
+    Com sessão do banco, o token do Mercado Livre é renovado automaticamente
+    quando expira (OAuth). Pendentes (Fase 2): Amazon BR, Shopee, Magazine Luiza,
+    Casas Bahia, Americanas, AliExpress, KaBuM e Fast Shop.
     """
+    ml_token = settings.ml_access_token
+    if session is not None:
+        from app.ml_auth import get_valid_access_token
+
+        ml_token = get_valid_access_token(session, settings) or ml_token
     return {
         "mercadolivre": MercadoLivreAdapter(
-            access_token=settings.ml_access_token, timeout=settings.request_timeout
+            access_token=ml_token, timeout=settings.request_timeout
         ),
         "carrefour": VtexAdapter(
             "carrefour",
