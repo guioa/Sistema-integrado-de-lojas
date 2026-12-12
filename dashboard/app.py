@@ -13,6 +13,7 @@ import streamlit as st
 from sqlalchemy import func, select
 
 from app.alerts import latest_snapshots_by_store, run_alert_check
+from app.catalog import catalog_queries, discover_and_collect
 from app.collection import collect_product, collect_watchlist
 from app.config import get_settings
 from app.coupons import add_coupon, expire_coupons
@@ -120,8 +121,8 @@ metric_cols[4].metric("Cupons ativos", coupons_active or 0)
 
 st.write("")
 
-tab_products, tab_history, tab_alerts, tab_coupons = st.tabs(
-    ["🏷️ Produtos", "📈 Histórico", "🔔 Alertas", "🎟️ Cupons"]
+tab_products, tab_catalog, tab_history, tab_alerts, tab_coupons = st.tabs(
+    ["🏷️ Produtos", "🔎 Catálogo", "📈 Histórico", "🔔 Alertas", "🎟️ Cupons"]
 )
 
 # ---------------------------------------------------------------- produtos
@@ -248,6 +249,51 @@ with tab_products:
                     },
                 )
 
+# ---------------------------------------------------------------- catálogo
+with tab_catalog:
+    st.subheader("Descobrir produtos")
+    st.caption(
+        "Sugestões populares de tecnologia e eletrodomésticos. "
+        "Selecione e o sistema busca preços nas lojas e adiciona à watchlist."
+    )
+    options = catalog_queries()
+    selected = st.multiselect("Sugestões", options, default=options[:3])
+    run_cols = st.columns([1.2, 1.2, 3])
+    if run_cols[0].button("🔎 Buscar selecionados", width="stretch"):
+        if not selected:
+            st.warning("Selecione ao menos uma sugestão.")
+        else:
+            with db() as session:
+                with st.spinner(f"Buscando {len(selected)} produto(s) nas lojas..."):
+                    added, collected = run_async(
+                        discover_and_collect(session, settings, selected)
+                    )
+            st.success(
+                f"{added} produto(s) novo(s) e {collected} oferta(s) coletada(s). "
+                "Veja na aba Produtos."
+            )
+            st.rerun()
+    if run_cols[1].button(
+        "⚡ Atualizar tudo",
+        width="stretch",
+        help="Coleta os produtos monitorados, expira cupons vencidos e verifica alertas.",
+    ):
+        with db() as session:
+            with st.spinner("Atualizando preços, cupons e alertas..."):
+                offers = run_async(collect_watchlist(session, settings))
+                expired = expire_coupons(session)
+                alerts = run_alert_check(session, settings)
+        st.success(
+            f"{offers} oferta(s) atualizada(s), {expired} cupom(ns) expirado(s) "
+            f"e {alerts} alerta(s) gerado(s)."
+        )
+        st.rerun()
+    st.divider()
+    st.markdown(
+        "**Cupons:** cadastre os códigos reais na aba 🎟️ Cupons. "
+        "A descoberta automática de cupons depende de fontes oficiais de cada loja."
+    )
+
 # ---------------------------------------------------------------- histórico
 with tab_history:
     with db() as session:
@@ -334,6 +380,10 @@ with tab_coupons:
     left, right = st.columns([1.4, 1])
     with left:
         st.subheader("Cupons cadastrados")
+        if st.button("🧹 Expirar cupons vencidos"):
+            with db() as session:
+                expired = expire_coupons(session)
+            st.success(f"{expired} cupom(ns) expirado(s).")
         with db() as session:
             coupons = session.scalars(select(Coupon).order_by(Coupon.store, Coupon.code)).all()
             if coupons:

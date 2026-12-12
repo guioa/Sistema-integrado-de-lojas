@@ -39,7 +39,9 @@ def offers_from_kabum_html(html: str) -> list[Offer]:
     raw = page_props.get("data")
     if not raw:
         return []
-    catalog = json.loads(raw).get("catalogServer", {})
+    if isinstance(raw, str):
+        raw = json.loads(raw)
+    catalog = raw.get("catalogServer", {})
     return offers_from_kabum_catalog(catalog)
 
 

@@ -98,6 +98,16 @@ def test_kabum_html_extraction():
     assert offers[0].sku == "946211"
 
 
+def test_kabum_html_extraction_accepts_dict_data():
+    next_data = {"props": {"pageProps": {"data": {"catalogServer": _kabum_catalog()}}}}
+    html = (
+        "<html><body><script id=\"__NEXT_DATA__\" type=\"application/json\">"
+        f"{json.dumps(next_data)}</script></body></html>"
+    )
+    offers = offers_from_kabum_html(html)
+    assert len(offers) == 1
+
+
 def test_aliexpress_html_extraction():
     item_list = {
         "content": [

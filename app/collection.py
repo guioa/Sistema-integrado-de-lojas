@@ -125,6 +125,10 @@ async def collect_product(
             await record_offer(session, adapter, best, product, cep, settings)
             session.commit()
             recorded += 1
+        except RuntimeError as exc:
+            # Erro esperado de configuração (ex.: token ausente) sem traceback.
+            session.rollback()
+            log.warning("Falha ao coletar em %s: %s", adapter.name, exc)
         except Exception:  # noqa: BLE001 - uma loja fora do ar não deve parar as outras
             session.rollback()
             log.exception("Falha ao coletar ofertas em %s", adapter.name)

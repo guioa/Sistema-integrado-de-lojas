@@ -93,6 +93,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
 
 def cmd_ml_login(args: argparse.Namespace) -> None:
+
     from urllib.parse import parse_qs, urlparse
 
     from app.ml_auth import authorization_url, exchange_code
@@ -117,6 +118,29 @@ def cmd_ml_login(args: argparse.Namespace) -> None:
             return
         exchange_code(session, settings, code, args.redirect_uri)
         print("Autorizado! O token do Mercado Livre sera renovado automaticamente.")
+    finally:
+        session.close()
+
+
+def cmd_catalog(args: argparse.Namespace) -> None:
+    from app.catalog import CATALOG
+
+    for item in CATALOG:
+        print(f"{item['category']:16s} {item['query']}")
+
+
+def cmd_discover(args: argparse.Namespace) -> None:
+    from app.catalog import catalog_queries, discover_and_collect
+
+    settings = get_settings()
+    session = _session()
+    try:
+        queries = catalog_queries(args.category)[: args.limit]
+        if not queries:
+            print("Nenhuma sugestao no catalogo para esse filtro.")
+            return
+        added, collected = asyncio.run(discover_and_collect(session, settings, queries))
+        print(f"Produtos novos: {added}; ofertas coletadas: {collected}.")
     finally:
         session.close()
 
@@ -264,6 +288,14 @@ def build_parser() -> argparse.ArgumentParser:
     ml_login.add_argument("--redirect-uri", default="http://localhost:8080/callback")
     ml_login.add_argument("--code", help="Code da autorizacao (se ja tiver)")
     ml_login.set_defaults(func=cmd_ml_login)
+
+    catalog = sub.add_parser("catalog", help="Lista o catalogo curado de sugestoes")
+    catalog.set_defaults(func=cmd_catalog)
+
+    discover = sub.add_parser("discover", help="Adiciona produtos do catalogo e coleta precos")
+    discover.add_argument("--limit", type=int, default=5)
+    discover.add_argument("--category", choices=["tech", "eletrodomestico"])
+    discover.set_defaults(func=cmd_discover)
 
     listing = sub.add_parser("list", help="Mostra a watchlist com os últimos totais")
     listing.set_defaults(func=cmd_list)
