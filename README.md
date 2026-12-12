@@ -61,6 +61,21 @@ sil dashboard    # dashboard Streamlit
 sil scheduler    # coleta periódica + alertas
 ```
 
+## Interfaces
+
+Depois de instalado, o sistema roda sozinho na sua máquina (não depende do agente):
+
+- **Dashboard:** `sil dashboard` ou duplo clique em `abrir_dashboard.bat` →
+  http://localhost:8501
+- **Agendador (coleta + alertas em segundo plano):** `sil scheduler` ou
+  `rodar_agendador.bat`
+- **API interativa:** `sil serve` → http://127.0.0.1:8000/docs
+- **CLI:** `sil --help`
+
+Para a coleta automática funcionar, deixe o agendador rodando enquanto quiser.
+No Windows você pode criar uma Tarefa Agendada apontando para
+`rodar_agendador.bat` para ele iniciar junto com o sistema.
+
 ## Como funciona
 
 1. **Coleta** (`app/collectors/`): cada loja tem um adaptador com a mesma
