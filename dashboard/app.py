@@ -1,5 +1,6 @@
 import asyncio
 import concurrent.futures
+import re
 import sys
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
@@ -18,7 +19,9 @@ from app.collection import collect_product, collect_watchlist
 from app.config import get_settings
 from app.coupons import add_coupon, expire_coupons
 from app.db import SessionLocal, init_db
+from app.matching import canonical_gtin
 from app.models import Alert, Coupon, Listing, PriceSnapshot, Product, WatchItem
+from app.search import search_all
 
 st.set_page_config(page_title="Monitor de Preços", page_icon="🛒", layout="wide")
 init_db()
@@ -27,26 +30,34 @@ settings = get_settings()
 st.markdown(
     """
     <style>
-      .block-container {padding-top: 1.6rem; padding-bottom: 3rem; max-width: 1250px;}
-      h1 {letter-spacing: -0.03em;}
-      div[data-testid="stMetric"] {
-        background: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px;
-        padding: 14px 18px; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
-      }
-      div[data-testid="stMetricLabel"] p {font-size: 0.82rem; color: #6b7280;}
-      div[data-testid="stExpander"] {border-radius: 12px;}
+      .block-container {padding-top: 1.4rem; padding-bottom: 3rem; max-width: 1280px;}
       .hero {
-        background: linear-gradient(120deg, #16a34a 0%, #0ea5e9 100%);
-        color: white; padding: 26px 30px; border-radius: 18px; margin-bottom: 18px;
+        background: linear-gradient(120deg, #f43f5e 0%, #7c3aed 52%, #38bdf8 100%);
+        color: #fff; padding: 28px 32px; border-radius: 20px; margin-bottom: 20px;
+        box-shadow: 0 12px 40px rgba(124, 58, 237, .35);
       }
-      .hero h1 {color: white; margin: 0; font-size: 2rem;}
-      .hero p {margin: 6px 0 0; opacity: 0.92;}
+      .hero h1 {color: #fff; margin: 0; font-size: 2rem; letter-spacing: -0.03em;}
+      .hero p {margin: 6px 0 0; opacity: .92;}
+      div[data-testid="stMetric"] {
+        background: #151d2e; border: 1px solid #263149; border-radius: 16px;
+        padding: 14px 18px; box-shadow: 0 10px 30px rgba(0, 0, 0, .25);
+      }
+      div[data-testid="stMetricLabel"] p {color: #94a3b8; font-size: .8rem;}
+      div[data-testid="stMetricValue"] {color: #f8fafc;}
+      div[data-testid="stExpander"] details {
+        background: #111827; border: 1px solid #263149; border-radius: 14px;
+      }
+      .stTabs [data-baseweb="tab-list"] {
+        gap: 6px; background: #0f172a; padding: 6px; border-radius: 12px;
+      }
+      .stTabs [data-baseweb="tab"] {border-radius: 9px; padding: 8px 14px; color: #94a3b8;}
+      .stTabs [aria-selected="true"] {background: #1e293b; color: #f8fafc;}
       .badge {
-        display: inline-block; padding: 2px 10px; border-radius: 999px;
-        font-size: 0.78rem; font-weight: 600;
+        display: inline-block; padding: 3px 10px; border-radius: 999px;
+        font-size: .78rem; font-weight: 600;
       }
-      .badge-best {background: #dcfce7; color: #166534;}
-      .badge-warn {background: #fef3c7; color: #92400e;}
+      .badge-best {background: rgba(34, 197, 94, .15); color: #4ade80;}
+      .badge-warn {background: rgba(245, 158, 11, .15); color: #fbbf24;}
     </style>
     """,
     unsafe_allow_html=True,
@@ -62,25 +73,117 @@ def db():
         session.close()
 
 
-def run_async(coro):
-    """Roda corrotina mesmo se já houver um event loop na thread."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
+def _run_in_thread(work):
+    """Executa trabalho com sessão própria em outra thread (sem cruzar sessões)."""
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+        return pool.submit(work).result()
+
+
+def _collect(product_id: int | None = None) -> int:
+    def work() -> int:
+        session = SessionLocal()
+        try:
+            if product_id is None:
+                return asyncio.run(collect_watchlist(session, settings))
+            product = session.get(Product, product_id)
+            if product is None:
+                return 0
+            return asyncio.run(collect_product(session, product, settings))
+        finally:
+            session.close()
+
+    return _run_in_thread(work)
+
+
+def _check_alerts() -> int:
+    def work() -> int:
+        session = SessionLocal()
+        try:
+            expire_coupons(session)
+            return run_alert_check(session, settings)
+        finally:
+            session.close()
+
+    return _run_in_thread(work)
+
+
+def _discover(queries: list[str]) -> tuple[int, int]:
+    def work() -> tuple[int, int]:
+        session = SessionLocal()
+        try:
+            return asyncio.run(discover_and_collect(session, settings, queries))
+        finally:
+            session.close()
+
+    return _run_in_thread(work)
+
+
+def _search_all(query: str) -> list[dict]:
+    def work() -> list[dict]:
+        session = SessionLocal()
+        try:
+            rows = asyncio.run(search_all(session, settings, query))
+        finally:
+            session.close()
+        return [
+            {
+                "Loja": row.store,
+                "Produto": row.title,
+                "Preço": row.price,
+                "EAN": row.ean,
+                "Disponível": row.available,
+                "Similaridade": row.similarity,
+                "Link": row.url,
+            }
+            for row in rows
+        ]
+
+    return _run_in_thread(work)
+
+
+def _monitor_offers(rows: list[dict]) -> int:
+    def work() -> int:
+        session = SessionLocal()
+        try:
+            added = 0
+            for row in rows:
+                ean = canonical_gtin(row["EAN"]) if row.get("EAN") else None
+                if ean and session.scalar(select(Product).where(Product.ean == ean)):
+                    continue
+                product = Product(name=row["Produto"], ean=ean)
+                session.add(product)
+                session.flush()
+                session.add(WatchItem(product_id=product.id, cep=settings.cep))
+                session.commit()
+                asyncio.run(collect_product(session, product, settings))
+                added += 1
+            return added
+        finally:
+            session.close()
+
+    return _run_in_thread(work)
 
 
 def brl(value) -> str:
     if value is None:
         return "-"
-    return f"R$ {Decimal(str(value)):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    text = f"{Decimal(str(value)):,.2f}"
+    return "R$ " + text.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 def _local_to_utc(day: date) -> datetime:
     naive = datetime.combine(day, time.max)
     return naive.astimezone().astimezone(timezone.utc)
+
+
+def flash(message: str) -> None:
+    st.session_state["_flash"] = message
+
+
+def show_flash() -> None:
+    message = st.session_state.pop("_flash", None)
+    if message:
+        st.success(message)
 
 
 st.markdown(
@@ -121,24 +224,31 @@ metric_cols[4].metric("Cupons ativos", coupons_active or 0)
 
 st.write("")
 
-tab_products, tab_catalog, tab_history, tab_alerts, tab_coupons = st.tabs(
-    ["🏷️ Produtos", "🔎 Catálogo", "📈 Histórico", "🔔 Alertas", "🎟️ Cupons"]
+tab_products, tab_search, tab_catalog, tab_history, tab_alerts, tab_coupons = st.tabs(
+    [
+        "🏷️ Produtos",
+        "🔍 Busca",
+        "🔎 Catálogo",
+        "📈 Histórico",
+        "🔔 Alertas",
+        "🎟️ Cupons",
+    ]
 )
 
 # ---------------------------------------------------------------- produtos
 with tab_products:
+    show_flash()
     action_cols = st.columns([1.2, 1.2, 3])
-    with db() as session:
-        if action_cols[0].button("🔄 Atualizar preços agora", width="stretch"):
-            with st.spinner("Coletando ofertas nas lojas..."):
-                count = run_async(collect_watchlist(session, settings))
-            st.success(f"{count} oferta(s) atualizada(s).")
-            st.rerun()
-        if action_cols[1].button("🔔 Verificar alertas", width="stretch"):
-            expire_coupons(session)
-            count = run_alert_check(session, settings)
-            st.success(f"{count} alerta(s) gerado(s).")
-            st.rerun()
+    if action_cols[0].button("🔄 Atualizar preços agora", width="stretch"):
+        with st.spinner("Coletando ofertas nas lojas..."):
+            count = _collect()
+        flash(f"{count} oferta(s) atualizada(s).")
+        st.rerun()
+    if action_cols[1].button("🔔 Verificar alertas", width="stretch"):
+        with st.spinner("Avaliando regras e enviando alertas..."):
+            count = _check_alerts()
+        flash(f"{count} alerta(s) gerado(s).")
+        st.rerun()
 
     with st.expander("➕ Adicionar produto", expanded=False):
         with st.form("add_product", clear_on_submit=True):
@@ -163,112 +273,211 @@ with tab_products:
                     )
                 )
                 session.commit()
-                with st.spinner("Buscando ofertas nas lojas..."):
-                    count = run_async(collect_product(session, product, settings))
-            st.success(
-                f"Produto adicionado e {count} loja(s) coletada(s). "
-                'Use "Atualizar preços agora" para renovar.'
-            )
+                product_id = product.id
+            with st.spinner("Buscando ofertas nas lojas..."):
+                count = _collect(product_id)
+            flash(f"Produto adicionado e {count} loja(s) coletada(s).")
+            st.rerun()
         elif submitted:
             st.warning("Digite o nome do produto.")
 
+    cards = []
     with db() as session:
         watches = session.scalars(
             select(WatchItem).where(WatchItem.active.is_(True)).order_by(WatchItem.id)
         ).all()
-        if not watches:
-            st.info('Nenhum produto monitorado ainda. Use "Adicionar produto" acima.')
         for watch in watches:
             product = watch.product
             latest = latest_snapshots_by_store(session, product.id)
-            with st.container(border=True):
-                head_cols = st.columns([3, 1.4, 1, 1])
-                head_cols[0].markdown(f"#### {product.name}")
-                head_cols[1].caption(
-                    f"Alvo: {brl(watch.target_total_price)}"
-                    if watch.target_total_price
-                    else "Sem preço alvo"
-                )
-                if head_cols[2].button("Coletar", key=f"collect_{watch.id}"):
-                    with st.spinner("Coletando..."):
-                        count = run_async(collect_product(session, product, settings))
-                    st.success(f"{count} loja(s) coletada(s).")
-                    st.rerun()
-                if head_cols[3].button("Desativar", key=f"stop_{watch.id}"):
-                    watch.active = False
-                    session.commit()
-                    st.rerun()
+            rows = [
+                {
+                    "Loja": store,
+                    "Preço": float(snapshot.price),
+                    "Cupom": snapshot.coupon_code or "-",
+                    "Frete": (
+                        float(snapshot.shipping_cost)
+                        if snapshot.shipping_cost is not None
+                        else None
+                    ),
+                    "Imposto": float(snapshot.tax_estimate),
+                    "Total": float(snapshot.total),
+                    "Oferta": (
+                        snapshot.listing.url if snapshot.listing and snapshot.listing.url else None
+                    ),
+                }
+                for store, snapshot in sorted(latest.items(), key=lambda item: item[1].total)
+            ]
+            cards.append(
+                {
+                    "watch_id": watch.id,
+                    "product_id": product.id,
+                    "name": product.name,
+                    "target": watch.target_total_price,
+                    "rows": rows,
+                }
+            )
 
-                if not latest:
-                    st.caption("Sem ofertas coletadas ainda.")
-                    continue
+    if not cards:
+        st.info('Nenhum produto monitorado ainda. Use "Adicionar produto" acima.')
+    for card in cards:
+        with st.container(border=True):
+            head_cols = st.columns([3, 1.4, 1, 1])
+            head_cols[0].markdown(f"#### {card['name']}")
+            head_cols[1].caption(
+                f"Alvo: {brl(card['target'])}" if card["target"] else "Sem preço alvo"
+            )
+            if head_cols[2].button("Coletar", key=f"collect_{card['watch_id']}"):
+                with st.spinner("Coletando..."):
+                    count = _collect(card["product_id"])
+                flash(f"{count} loja(s) coletada(s).")
+                st.rerun()
+            if head_cols[3].button("Desativar", key=f"stop_{card['watch_id']}"):
+                with db() as session:
+                    watch = session.get(WatchItem, card["watch_id"])
+                    if watch:
+                        watch.active = False
+                        session.commit()
+                flash("Monitoramento desativado.")
+                st.rerun()
 
-                cheapest_store = min(latest, key=lambda store: latest[store].total)
-                st.markdown(
-                    f'<span class="badge badge-best">melhor: {cheapest_store} · '
-                    f"{brl(latest[cheapest_store].total)}</span>",
-                    unsafe_allow_html=True,
-                )
-                rows = []
-                for store, snapshot in sorted(
-                    latest.items(), key=lambda item: item[1].total
-                ):
-                    if snapshot.coupon_code:
-                        coupon = snapshot.coupon_code
-                    else:
-                        coupon = "-"
-                    rows.append(
-                        {
-                            "Loja": store,
-                            "Preço": float(snapshot.price),
-                            "Cupom": coupon,
-                            "Frete": (
-                                float(snapshot.shipping_cost)
-                                if snapshot.shipping_cost is not None
-                                else None
-                            ),
-                            "Imposto": float(snapshot.tax_estimate),
-                            "Total": float(snapshot.total),
-                            "Oferta": (
-                                snapshot.listing.url
-                                if snapshot.listing and snapshot.listing.url
-                                else None
-                            ),
-                        }
-                    )
-                st.dataframe(
-                    pd.DataFrame(rows),
-                    hide_index=True,
-                    width="stretch",
-                    column_config={
-                        "Preço": st.column_config.NumberColumn(format="R$ %.2f"),
-                        "Frete": st.column_config.NumberColumn(format="R$ %.2f"),
-                        "Imposto": st.column_config.NumberColumn(format="R$ %.2f"),
-                        "Total": st.column_config.NumberColumn(format="R$ %.2f"),
-                        "Oferta": st.column_config.LinkColumn(display_text="abrir"),
-                    },
-                )
+            if not card["rows"]:
+                st.caption("Sem ofertas coletadas ainda.")
+                continue
+            best = card["rows"][0]
+            st.markdown(
+                f'<span class="badge badge-best">melhor: {best["Loja"]} · '
+                f"{brl(best['Total'])}</span>",
+                unsafe_allow_html=True,
+            )
+            st.dataframe(
+                pd.DataFrame(card["rows"]),
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "Preço": st.column_config.NumberColumn(format="R$ %.2f"),
+                    "Frete": st.column_config.NumberColumn(format="R$ %.2f"),
+                    "Imposto": st.column_config.NumberColumn(format="R$ %.2f"),
+                    "Total": st.column_config.NumberColumn(format="R$ %.2f"),
+                    "Oferta": st.column_config.LinkColumn(display_text="abrir"),
+                },
+            )
+
+# ---------------------------------------------------------------- busca
+with tab_search:
+    st.subheader("Buscar nas lojas")
+    st.caption(
+        "Busca ao vivo em todas as lojas configuradas e filtra antes de monitorar."
+    )
+    search_cols = st.columns([3, 1])
+    query = search_cols[0].text_input(
+        "O que você procura?",
+        placeholder="ex.: air fryer 5 litros",
+        label_visibility="collapsed",
+    )
+    if search_cols[1].button("🔎 Buscar", width="stretch"):
+        if not query.strip():
+            st.warning("Digite o que quer buscar.")
+        else:
+            with st.spinner("Consultando as lojas (pode levar ~20s)..."):
+                st.session_state["search_rows"] = _search_all(query.strip())
+                st.session_state["search_query"] = query.strip()
+
+    search_rows = st.session_state.get("search_rows", [])
+    searched = "search_rows" in st.session_state
+    if searched and not search_rows:
+        st.info("Nenhuma oferta encontrada nas lojas.")
+    if search_rows:
+        frame = pd.DataFrame(search_rows)
+        filter_cols = st.columns([1.3, 1.3, 1])
+        stores = sorted(frame["Loja"].unique())
+        chosen_stores = filter_cols[0].multiselect("Lojas", stores, default=stores)
+        price_min = float(frame["Preço"].min())
+        price_max = float(frame["Preço"].max())
+        if price_min == price_max:
+            price_range = (price_min, price_max)
+            filter_cols[1].caption(f"Faixa de preço: {brl(price_min)}")
+        else:
+            price_range = filter_cols[1].slider(
+                "Faixa de preço",
+                min_value=price_min,
+                max_value=price_max,
+                value=(price_min, price_max),
+            )
+        sort_label = filter_cols[2].selectbox(
+            "Ordenar por", ["Menor preço", "Maior similaridade", "Loja"]
+        )
+        attention_cols = st.columns([2, 2, 1])
+        exclude_terms = attention_cols[0].text_input(
+            "Excluir termos do título",
+            placeholder="capa, película, suporte",
+            help="Separe por vírgula para tirar acessórios dos resultados.",
+        )
+        min_similarity = attention_cols[1].slider(
+            "Similaridade mínima com a busca", 0, 100, 60
+        )
+        only_available = attention_cols[2].checkbox("Só disponíveis", value=True)
+
+        filtered = frame[
+            frame["Loja"].isin(chosen_stores)
+            & frame["Preço"].between(*price_range)
+            & (frame["Similaridade"] >= min_similarity)
+        ]
+        if only_available:
+            filtered = filtered[filtered["Disponível"]]
+        if exclude_terms.strip():
+            terms = [term.strip().lower() for term in exclude_terms.split(",") if term.strip()]
+            pattern = "|".join(re.escape(term) for term in terms)
+            filtered = filtered[~filtered["Produto"].str.lower().str.contains(pattern, regex=True)]
+        if sort_label == "Menor preço":
+            filtered = filtered.sort_values("Preço")
+        elif sort_label == "Maior similaridade":
+            filtered = filtered.sort_values("Similaridade", ascending=False)
+        else:
+            filtered = filtered.sort_values(["Loja", "Preço"])
+
+        st.caption(f"{len(filtered)} oferta(s) após os filtros")
+        event = st.dataframe(
+            filtered,
+            hide_index=True,
+            width="stretch",
+            on_select="rerun",
+            selection_mode="multi-row",
+            column_config={
+                "Preço": st.column_config.NumberColumn(format="R$ %.2f"),
+                "Similaridade": st.column_config.ProgressColumn(
+                    min_value=0, max_value=100, format="%.0f"
+                ),
+                "Link": st.column_config.LinkColumn(display_text="abrir"),
+            },
+            key="search_table",
+        )
+        selected = [filtered.iloc[position] for position in event.selection.rows]
+        if st.button(
+            f"➕ Monitorar {len(selected)} selecionado(s)", disabled=not selected
+        ):
+            with st.spinner("Criando os monitoramentos e coletando preços..."):
+                added = _monitor_offers([row.to_dict() for row in selected])
+            flash(f"{added} produto(s) adicionado(s) à watchlist.")
+            st.rerun()
 
 # ---------------------------------------------------------------- catálogo
 with tab_catalog:
+    show_flash()
     st.subheader("Descobrir produtos")
     st.caption(
         "Sugestões populares de tecnologia e eletrodomésticos. "
         "Selecione e o sistema busca preços nas lojas e adiciona à watchlist."
     )
     options = catalog_queries()
-    selected = st.multiselect("Sugestões", options, default=options[:3])
+    selected_catalog = st.multiselect("Sugestões", options, default=options[:3])
     run_cols = st.columns([1.2, 1.2, 3])
     if run_cols[0].button("🔎 Buscar selecionados", width="stretch"):
-        if not selected:
+        if not selected_catalog:
             st.warning("Selecione ao menos uma sugestão.")
         else:
-            with db() as session:
-                with st.spinner(f"Buscando {len(selected)} produto(s) nas lojas..."):
-                    added, collected = run_async(
-                        discover_and_collect(session, settings, selected)
-                    )
-            st.success(
+            with st.spinner(f"Buscando {len(selected_catalog)} produto(s) nas lojas..."):
+                added, collected = _discover(selected_catalog)
+            flash(
                 f"{added} produto(s) novo(s) e {collected} oferta(s) coletada(s). "
                 "Veja na aba Produtos."
             )
@@ -278,15 +487,10 @@ with tab_catalog:
         width="stretch",
         help="Coleta os produtos monitorados, expira cupons vencidos e verifica alertas.",
     ):
-        with db() as session:
-            with st.spinner("Atualizando preços, cupons e alertas..."):
-                offers = run_async(collect_watchlist(session, settings))
-                expired = expire_coupons(session)
-                alerts = run_alert_check(session, settings)
-        st.success(
-            f"{offers} oferta(s) atualizada(s), {expired} cupom(ns) expirado(s) "
-            f"e {alerts} alerta(s) gerado(s)."
-        )
+        with st.spinner("Atualizando preços, cupons e alertas..."):
+            offers = _collect()
+            alerts = _check_alerts()
+        flash(f"{offers} oferta(s) atualizada(s) e {alerts} alerta(s) gerado(s).")
         st.rerun()
     st.divider()
     st.markdown(
@@ -294,31 +498,28 @@ with tab_catalog:
         "A descoberta automática de cupons depende de fontes oficiais de cada loja."
     )
 
+
 # ---------------------------------------------------------------- histórico
 with tab_history:
+    products = []
+    rows = []
     with db() as session:
         products = session.scalars(select(Product).order_by(Product.name)).all()
         if not products:
             st.info("Cadastre um produto para ver o histórico.")
-            products = []
         else:
             choice = st.selectbox(
                 "Produto", products, format_func=lambda product: f"#{product.id} {product.name}"
             )
-            stores = [
-                row
-                for row in session.scalars(
-                    select(Listing.store)
-                    .where(Listing.product_id == choice.id)
-                    .distinct()
-                ).all()
-            ]
+            stores = session.scalars(
+                select(Listing.store).where(Listing.product_id == choice.id).distinct()
+            ).all()
             filters = st.columns([2, 1])
             selected_stores = filters[0].multiselect("Lojas", stores, default=stores)
             period = filters[1].selectbox(
                 "Período", ["7 dias", "30 dias", "90 dias", "Tudo"], index=1
             )
-            query = (
+            query_history = (
                 select(Listing.store, PriceSnapshot.captured_at, PriceSnapshot.total)
                 .join(PriceSnapshot, PriceSnapshot.listing_id == Listing.id)
                 .where(Listing.product_id == choice.id)
@@ -327,27 +528,27 @@ with tab_history:
             if period != "Tudo":
                 days = int(period.split()[0])
                 cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-                query = query.where(PriceSnapshot.captured_at >= cutoff)
-            rows = session.execute(query).all()
-        if products and rows:
-            frame = pd.DataFrame(
-                [
-                    {"Data": captured, "Loja": store, "Total": float(total)}
-                    for store, captured, total in rows
-                    if store in selected_stores
-                ]
+                query_history = query_history.where(PriceSnapshot.captured_at >= cutoff)
+            rows = session.execute(query_history).all()
+    if products and rows:
+        frame = pd.DataFrame(
+            [
+                {"Data": captured, "Loja": store, "Total": float(total)}
+                for store, captured, total in rows
+                if store in selected_stores
+            ]
+        )
+        if frame.empty:
+            st.caption("Sem dados para as lojas selecionadas.")
+        else:
+            pivot = frame.pivot_table(
+                index="Data", columns="Loja", values="Total", aggfunc="last"
             )
-            if frame.empty:
-                st.caption("Sem dados para as lojas selecionadas.")
-            else:
-                pivot = frame.pivot_table(
-                    index="Data", columns="Loja", values="Total", aggfunc="last"
-                )
-                st.line_chart(pivot, height=340)
-                with st.expander("Ver dados brutos"):
-                    st.dataframe(frame, hide_index=True, width="stretch")
-        elif products:
-            st.caption("Sem histórico para os filtros escolhidos.")
+            st.line_chart(pivot, height=340)
+            with st.expander("Ver dados brutos"):
+                st.dataframe(frame, hide_index=True, width="stretch")
+    elif products:
+        st.caption("Sem histórico para os filtros escolhidos.")
 
 # ---------------------------------------------------------------- alertas
 with tab_alerts:
@@ -355,69 +556,98 @@ with tab_alerts:
         rule_filter = st.selectbox(
             "Regra", ["todas", "discrepancia", "minimo_historico"], index=0
         )
-        query = select(Alert).order_by(Alert.created_at.desc()).limit(100)
+        query_alerts = select(Alert).order_by(Alert.created_at.desc()).limit(100)
         if rule_filter != "todas":
-            query = (
+            query_alerts = (
                 select(Alert)
                 .where(Alert.rule == rule_filter)
                 .order_by(Alert.created_at.desc())
                 .limit(100)
             )
-        alerts = session.scalars(query).all()
-        if not alerts:
-            st.info("Nenhum alerta gerado ainda.")
-        for alert in alerts:
-            status = "✅ enviado" if alert.sent else "⏳ pendente"
-            product_name = alert.product.name if alert.product else f"produto #{alert.product_id}"
-            with st.expander(
-                f"{'🚨' if alert.rule == 'discrepancia' else '📉'} "
-                f"{product_name} · {alert.created_at:%d/%m %H:%M} · {status}"
-            ):
-                st.text(alert.message)
+        alerts = session.scalars(query_alerts).all()
+        alert_rows = [
+            {
+                "rule": alert.rule,
+                "message": alert.message,
+                "sent": alert.sent,
+                "created_at": alert.created_at,
+                "product_name": (
+                    alert.product.name if alert.product else f"produto #{alert.product_id}"
+                ),
+            }
+            for alert in alerts
+        ]
+    if not alert_rows:
+        st.info("Nenhum alerta gerado ainda.")
+    for alert_row in alert_rows:
+        status = "✅ enviado" if alert_row["sent"] else "⏳ pendente"
+        icon = "🚨" if alert_row["rule"] == "discrepancia" else "📉"
+        with st.expander(
+            f"{icon} {alert_row['product_name']} · "
+            f"{alert_row['created_at']:%d/%m %H:%M} · {status}"
+        ):
+            st.markdown(alert_row["message"], unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- cupons
 with tab_coupons:
+    show_flash()
     left, right = st.columns([1.4, 1])
     with left:
         st.subheader("Cupons cadastrados")
         if st.button("🧹 Expirar cupons vencidos"):
             with db() as session:
                 expired = expire_coupons(session)
-            st.success(f"{expired} cupom(ns) expirado(s).")
+            flash(f"{expired} cupom(ns) expirado(s).")
+            st.rerun()
         with db() as session:
             coupons = session.scalars(select(Coupon).order_by(Coupon.store, Coupon.code)).all()
-            if coupons:
-                st.dataframe(
-                    pd.DataFrame(
-                        [
-                            {
-                                "Loja": coupon.store,
-                                "Código": coupon.code,
-                                "Tipo": coupon.discount_type,
-                                "Valor": float(coupon.discount_value),
-                                "Mínimo": float(coupon.min_purchase or 0),
-                                "Validade": coupon.valid_to,
-                                "Ativo": coupon.active,
-                            }
-                            for coupon in coupons
-                        ]
-                    ),
-                    hide_index=True,
-                    width="stretch",
-                )
-                active = [coupon for coupon in coupons if coupon.active]
-                if active:
-                    chosen = st.selectbox(
-                        "Desativar cupom",
-                        active,
-                        format_func=lambda coupon: f"{coupon.store} · {coupon.code}",
-                    )
-                    if st.button("Desativar cupom selecionado"):
-                        chosen.active = False
-                        session.commit()
-                        st.rerun()
-            else:
-                st.caption("Nenhum cupom cadastrado.")
+            coupon_rows = [
+                {
+                    "id": coupon.id,
+                    "store": coupon.store,
+                    "code": coupon.code,
+                    "kind": coupon.discount_type,
+                    "value": float(coupon.discount_value),
+                    "minimum": float(coupon.min_purchase or 0),
+                    "valid_to": coupon.valid_to,
+                    "active": coupon.active,
+                }
+                for coupon in coupons
+            ]
+        if coupon_rows:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Loja": row["store"],
+                            "Código": row["code"],
+                            "Tipo": row["kind"],
+                            "Valor": row["value"],
+                            "Mínimo": row["minimum"],
+                            "Validade": row["valid_to"],
+                            "Ativo": row["active"],
+                        }
+                        for row in coupon_rows
+                    ]
+                ),
+                hide_index=True,
+                width="stretch",
+            )
+            active = [row for row in coupon_rows if row["active"]]
+            if active:
+                labels = [f"{row['store']} · {row['code']}" for row in active]
+                chosen_label = st.selectbox("Desativar cupom", labels)
+                chosen = active[labels.index(chosen_label)]
+                if st.button("Desativar cupom selecionado"):
+                    with db() as session:
+                        coupon = session.get(Coupon, chosen["id"])
+                        if coupon:
+                            coupon.active = False
+                            session.commit()
+                    flash("Cupom desativado.")
+                    st.rerun()
+        else:
+            st.caption("Nenhum cupom cadastrado.")
     with right:
         st.subheader("Novo cupom")
         with st.form("add_coupon", clear_on_submit=True):
@@ -440,6 +670,7 @@ with tab_coupons:
                             min_purchase=Decimal(str(minimum)),
                             valid_to=_local_to_utc(valid_to) if valid_to else None,
                         )
-                    st.success("Cupom salvo.")
+                    flash("Cupom salvo.")
+                    st.rerun()
                 else:
                     st.warning("Preencha loja, código e valor.")

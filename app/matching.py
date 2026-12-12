@@ -27,6 +27,18 @@ _ACCESSORY_HEADS = {
     "suporte",
 }
 
+# Sinônimos comuns entre vitrines de lojas diferentes.
+_SYNONYMS = {
+    "airfryer": "air fryer",
+    "celular": "smartphone",
+    "lavadora": "maquina de lavar",
+    "microondas": "micro ondas",
+    "refrigerador": "geladeira",
+    "refrigeradora": "geladeira",
+    "televisor": "televisao",
+    "tv": "televisao",
+}
+
 
 def normalize_title(title: str) -> str:
     """Minúsculas, sem acentos e sem pontuação, para comparação de títulos."""
@@ -35,7 +47,10 @@ def normalize_title(title: str) -> str:
     decomposed = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
     decomposed = decomposed.lower()
     decomposed = re.sub(r"[^a-z0-9]+", " ", decomposed)
-    return " ".join(decomposed.split())
+    tokens: list[str] = []
+    for token in decomposed.split():
+        tokens.extend(_SYNONYMS.get(token, token).split())
+    return " ".join(tokens)
 
 
 def _gtin_checksum_ok(digits: str) -> bool:

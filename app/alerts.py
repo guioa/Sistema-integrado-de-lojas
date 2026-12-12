@@ -10,6 +10,43 @@ from app.models import Alert, Listing, PriceSnapshot, WatchItem
 from app.notifier import send_telegram
 
 
+def _brl(value: Decimal) -> str:
+    text = f"{value:,.2f}"
+    return "R$ " + text.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _store_lines(totals: dict[str, Decimal], cheapest_store: str) -> list[str]:
+    return [
+        f"🏪 {store}: {_brl(total)}"
+        for store, total in sorted(totals.items(), key=lambda item: item[1])
+        if store != cheapest_store
+    ][:3]
+
+
+def _build_message(
+    *,
+    emoji: str,
+    title: str,
+    product_name: str,
+    cheapest_store: str,
+    cheapest_total: Decimal,
+    details: list[str],
+    link: str | None,
+    note: str,
+) -> str:
+    lines = [
+        f"{emoji} <b>{title}</b>",
+        f"📦 {product_name}",
+        f"🏆 <b>{cheapest_store}</b> por <b>{_brl(cheapest_total)}</b>",
+        *details,
+    ]
+    if link:
+        lines.append(f'🔗 <a href="{link}">Ver oferta</a>')
+    if note:
+        lines.append(f"⚠️ {note}")
+    return "\n".join(lines)
+
+
 def latest_snapshots_by_store(session: Session, product_id: int) -> dict[str, PriceSnapshot]:
     """Último snapshot disponível de cada loja para o produto.
 
@@ -80,14 +117,14 @@ def check_watch_item(session: Session, watch: WatchItem, settings: Settings) -> 
         store for store, snapshot in latest.items() if snapshot.shipping_cost is None
     )
     note = (
-        f"\nAtenção: frete não cotado em {', '.join(unknown_shipping)}"
-        if unknown_shipping
-        else ""
+        f"Frete não cotado em {', '.join(unknown_shipping)}" if unknown_shipping else ""
     )
 
     if len(totals) >= 2:
         median_total = median(totals.values())
         cheapest_store, cheapest_total = min(totals.items(), key=lambda item: item[1])
+        cheapest_snapshot = latest[cheapest_store]
+        link = cheapest_snapshot.listing.url if cheapest_snapshot.listing else None
 
         discrepancy_cut = median_total * (Decimal("1") - Decimal(str(settings.discrepancy_pct)) / Decimal("100"))
         if (
@@ -97,12 +134,19 @@ def check_watch_item(session: Session, watch: WatchItem, settings: Settings) -> 
         ):
             savings = median_total - cheapest_total
             pct = savings / median_total * Decimal("100")
-            message = (
-                f"[Discrepância de preço] {product.name}\n"
-                f"Mais barato: {cheapest_store} por R$ {cheapest_total:.2f}\n"
-                f"Mediana das lojas: R$ {median_total:.2f}\n"
-                f"Economia estimada: R$ {savings:.2f} ({pct:.1f}% abaixo da mediana)"
-                f"{note}"
+            message = _build_message(
+                emoji="🚨",
+                title="Discrepância de preço",
+                product_name=product.name,
+                cheapest_store=cheapest_store,
+                cheapest_total=cheapest_total,
+                details=[
+                    f"📊 Mediana das lojas: {_brl(median_total)}",
+                    f"💸 Economia: {_brl(savings)} ({pct:.1f}% abaixo)",
+                    *_store_lines(totals, cheapest_store),
+                ],
+                link=link,
+                note=note,
             )
             created.append(
                 _new_alert(
@@ -113,6 +157,7 @@ def check_watch_item(session: Session, watch: WatchItem, settings: Settings) -> 
                         "cheapest_store": cheapest_store,
                         "cheapest_total": str(cheapest_total),
                         "median_total": str(median_total),
+                        "url": link,
                     },
                 )
             )
@@ -130,12 +175,19 @@ def check_watch_item(session: Session, watch: WatchItem, settings: Settings) -> 
             and not _in_cooldown(session, product.id, "minimo_historico", settings.alert_cooldown_hours)
         ):
             pct = (history - cheapest_total) / history * Decimal("100")
-            message = (
-                f"[Mínimo histórico] {product.name}\n"
-                f"Mais barato: {cheapest_store} por R$ {cheapest_total:.2f}\n"
-                f"Mínimo anterior: R$ {history:.2f}\n"
-                f"Queda: {pct:.1f}%"
-                f"{note}"
+            message = _build_message(
+                emoji="📉",
+                title="Mínimo histórico",
+                product_name=product.name,
+                cheapest_store=cheapest_store,
+                cheapest_total=cheapest_total,
+                details=[
+                    f"📉 Mínimo anterior: {_brl(history)}",
+                    f"🔻 Queda: {pct:.1f}%",
+                    *_store_lines(totals, cheapest_store),
+                ],
+                link=link,
+                note=note,
             )
             created.append(
                 _new_alert(
@@ -146,6 +198,7 @@ def check_watch_item(session: Session, watch: WatchItem, settings: Settings) -> 
                         "cheapest_store": cheapest_store,
                         "cheapest_total": str(cheapest_total),
                         "previous_min": str(history),
+                        "url": link,
                     },
                 )
             )
@@ -169,7 +222,10 @@ def _send_pending_alerts(session: Session, settings: Settings) -> int:
     sent = 0
     for alert in pending:
         if send_telegram(
-            alert.message, settings.telegram_bot_token, settings.telegram_chat_id
+            alert.message,
+            settings.telegram_bot_token,
+            settings.telegram_chat_id,
+            parse_mode="HTML",
         ):
             alert.sent = True
             alert.sent_at = datetime.now(timezone.utc)

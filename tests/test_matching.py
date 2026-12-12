@@ -5,6 +5,12 @@ def test_normalize_title():
     assert normalize_title("Geladeira Frost Free 400L Inox!") == "geladeira frost free 400l inox"
 
 
+def test_normalize_title_synonyms():
+    assert normalize_title("Airfryer 5L") == "air fryer 5l"
+    assert normalize_title("Refrigerador 300L") == "geladeira 300l"
+    assert normalize_title("TV 50 polegadas") == "televisao 50 polegadas"
+
+
 def test_canonical_gtin_valid():
     assert canonical_gtin("7894900011517") == "07894900011517"
     assert canonical_gtin("789-4900-011517") == "07894900011517"
