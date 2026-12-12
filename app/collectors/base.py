@@ -17,6 +17,7 @@ class Offer:
     available: bool = True
     shipping: Decimal | None = None
     coupon_code: str | None = None
+    image_url: str | None = None
 
 
 @dataclass

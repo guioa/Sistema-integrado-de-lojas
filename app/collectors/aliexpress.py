@@ -78,6 +78,9 @@ def offers_from_aliexpress_html(html: str) -> list[Offer]:
             continue
         title_obj = item.get("title") or {}
         product_id = item.get("productId")
+        image_url = (item.get("image") or {}).get("imgUrl")
+        if image_url and image_url.startswith("//"):
+            image_url = f"https:{image_url}"
         offers.append(
             Offer(
                 store="aliexpress",
@@ -86,6 +89,7 @@ def offers_from_aliexpress_html(html: str) -> list[Offer]:
                 price=Decimal(str(price)),
                 sku=str(product_id or ""),
                 available=True,
+                image_url=image_url,
             )
         )
     return offers

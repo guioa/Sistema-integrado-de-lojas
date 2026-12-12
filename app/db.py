@@ -34,3 +34,16 @@ if engine.dialect.name == "sqlite":
 
 def init_db() -> None:
     Base.metadata.create_all(engine)
+    _ensure_columns()
+
+
+def _ensure_columns() -> None:
+    """Migração leve para SQLite: adiciona colunas novas em bancos existentes."""
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as connection:
+        columns = {
+            row[1] for row in connection.exec_driver_sql("PRAGMA table_info(listings)")
+        }
+        if columns and "image_url" not in columns:
+            connection.exec_driver_sql("ALTER TABLE listings ADD COLUMN image_url TEXT")

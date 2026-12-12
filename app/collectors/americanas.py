@@ -65,6 +65,8 @@ def offers_from_americanas(payload: dict) -> list[Offer]:
         link = node.get("link") or ""
         if link.startswith("/"):
             link = f"{BASE_URL}{link}"
+        images = node.get("image") or []
+        image_url = images[0].get("url") if images and isinstance(images[0], dict) else None
         offers.append(
             Offer(
                 store="americanas",
@@ -77,6 +79,7 @@ def offers_from_americanas(payload: dict) -> list[Offer]:
                 ean=canonical_gtin(node.get("gtin")),
                 sku=str(node.get("sku") or node.get("id") or ""),
                 available=available,
+                image_url=image_url,
             )
         )
     return offers

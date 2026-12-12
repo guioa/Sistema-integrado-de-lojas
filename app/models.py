@@ -49,6 +49,7 @@ class Listing(Base):
     store_sku: Mapped[str] = mapped_column(String(120))
     url: Mapped[str] = mapped_column(Text)
     title: Mapped[str] = mapped_column(String(300))
+    image_url: Mapped[Optional[str]] = mapped_column(Text)
     available: Mapped[bool] = mapped_column(Boolean, default=True)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

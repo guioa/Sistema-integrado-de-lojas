@@ -40,6 +40,7 @@ class MercadoLivreAdapter(StoreAdapter):
             sku=item.get("id"),
             available=item.get("available_quantity", 1) > 0,
             shipping=Decimal("0") if shipping.get("free_shipping") else None,
+            image_url=item.get("thumbnail"),
         )
 
     async def search(self, query: str) -> list[Offer]:

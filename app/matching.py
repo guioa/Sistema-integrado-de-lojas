@@ -96,6 +96,58 @@ def title_similarity(first: str, second: str) -> float:
     return fuzz.token_set_ratio(" ".join(tokens_a), " ".join(tokens_b))
 
 
+_UNIT_RE = re.compile(r"^(\d+(?:[.,]\d+)?)(l|ml|kg|g|w|v|pol|btus?)$")
+_UNIT_PAIRS = {
+    "litro": "l",
+    "litros": "l",
+    "polegada": "pol",
+    "polegadas": "pol",
+    "porta": "portas",
+    "portas": "portas",
+    "btu": "btu",
+    "btus": "btu",
+}
+
+
+def _number_units(tokens: list[str]) -> dict[str, set[str]]:
+    units: dict[str, set[str]] = {}
+    for index, token in enumerate(tokens):
+        match = _UNIT_RE.match(token)
+        if match:
+            units.setdefault(match.group(2), set()).add(match.group(1))
+            continue
+        if token in _UNIT_PAIRS and index > 0:
+            previous = tokens[index - 1]
+            if previous.replace(".", "").isdigit():
+                units.setdefault(_UNIT_PAIRS[token], set()).add(previous)
+    return units
+
+
+def numeric_conflict(first: str, second: str) -> bool:
+    """True quando os dois títulos discordam numa medida (ex.: 400L vs 500L, 110V vs 220V)."""
+    units_a = _number_units(normalize_title(first).split())
+    units_b = _number_units(normalize_title(second).split())
+    for unit in units_a.keys() & units_b.keys():
+        if units_a[unit] != units_b[unit]:
+            return True
+    return False
+
+
+def same_product_title(first: str, second: str, threshold: int = 95) -> bool:
+    """Considera dois títulos como o mesmo produto (mesmo tipo, medidas compatíveis)."""
+    tokens_a = normalize_title(first).split()
+    tokens_b = normalize_title(second).split()
+    if not tokens_a or not tokens_b:
+        return False
+    if tokens_a[0] != tokens_b[0]:
+        return False
+    if abs(len(tokens_a) - len(tokens_b)) > 3:
+        return False
+    if numeric_conflict(first, second):
+        return False
+    return fuzz.token_set_ratio(" ".join(tokens_a), " ".join(tokens_b)) >= threshold
+
+
 def find_product(
     session: Session,
     ean: str | None,

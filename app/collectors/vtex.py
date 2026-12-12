@@ -62,6 +62,12 @@ def _offers_from_products(store: str, base_url: str, products: list) -> list[Off
         if link and link.startswith("/"):
             link = f"{base_url}{link}"
         for item in product.get("items", []):
+            images = item.get("images") or []
+            image_url = (
+                images[0].get("imageUrl")
+                if images and isinstance(images[0], dict)
+                else None
+            )
             for seller in item.get("sellers", []):
                 data = seller.get("commertialOffer", {})
                 price = data.get("Price")
@@ -79,6 +85,7 @@ def _offers_from_products(store: str, base_url: str, products: list) -> list[Off
                         ean=canonical_gtin(item.get("ean")),
                         sku=str(item.get("itemId") or ""),
                         available=data.get("AvailableQuantity", 0) > 0,
+                        image_url=image_url,
                     )
                 )
     return offers

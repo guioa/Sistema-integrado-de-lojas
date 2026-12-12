@@ -1,4 +1,11 @@
-from app.matching import canonical_gtin, extract_gtin, normalize_title, title_similarity
+from app.matching import (
+    canonical_gtin,
+    extract_gtin,
+    normalize_title,
+    numeric_conflict,
+    same_product_title,
+    title_similarity,
+)
 
 
 def test_normalize_title():
@@ -48,3 +55,16 @@ def test_title_similarity_rejects_accessory():
         )
         == 0
     )
+
+
+def test_numeric_conflict():
+    assert numeric_conflict("geladeira 400l inox", "geladeira 500l inox")
+    assert numeric_conflict("geladeira 110v", "geladeira 220v")
+    assert numeric_conflict("tv 50 polegadas", "tv 65 polegadas")
+    assert not numeric_conflict("geladeira frost free", "geladeira 400l frost free")
+
+
+def test_same_product_title():
+    assert same_product_title("geladeira frost free inox", "Geladeira Frost Free Inox 400L")
+    assert not same_product_title("geladeira 400l", "geladeira 500l")
+    assert not same_product_title("air fryer", "fritadeira eletrica")

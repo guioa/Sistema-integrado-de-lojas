@@ -21,6 +21,7 @@ class SearchRow:
     available: bool
     similarity: float
     url: str
+    image: str
 
 
 async def search_all(session: Session, settings: Settings, query: str) -> list[SearchRow]:
@@ -44,6 +45,7 @@ async def search_all(session: Session, settings: Settings, query: str) -> list[S
                     available=offer.available,
                     similarity=round(title_similarity(query, offer.title), 1),
                     url=offer.url,
+                    image=offer.image_url or "",
                 )
             )
     return rows

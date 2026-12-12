@@ -10,7 +10,7 @@ from app.collectors import get_adapters
 from app.collectors.base import Offer, StoreAdapter
 from app.config import Settings
 from app.coupons import best_coupon, to_rule
-from app.matching import canonical_gtin, title_similarity
+from app.matching import canonical_gtin, numeric_conflict, title_similarity
 from app.models import Listing, PriceSnapshot, Product, WatchItem
 from app.pricing import build_breakdown, estimate_tax
 
@@ -30,6 +30,8 @@ def pick_best_offer(offers: list[Offer], product: Product, settings: Settings) -
                 continue
             score = 100.0
         else:
+            if numeric_conflict(product.name, offer.title):
+                continue
             score = title_similarity(product.name, offer.title)
         if score >= settings.fuzzy_threshold:
             candidates.append((score, offer))
@@ -56,6 +58,7 @@ def _get_or_create_listing(session: Session, product: Product, offer: Offer) -> 
         session.add(listing)
     listing.url = offer.url or listing.url
     listing.title = offer.title or listing.title
+    listing.image_url = offer.image_url or listing.image_url
     listing.available = offer.available
     listing.last_seen_at = datetime.now(timezone.utc)
     return listing

@@ -25,6 +25,8 @@ class KabumAdapter(StoreAdapter):
             timeout=self.timeout, follow_redirects=True, headers=headers
         ) as client:
             response = await client.get(f"{BASE_URL}/busca/{quote(query)}")
+            if response.status_code == 404:
+                return []
             response.raise_for_status()
             html = response.text
         return offers_from_kabum_html(html)
@@ -55,6 +57,11 @@ def offers_from_kabum_catalog(catalog: dict) -> list[Offer]:
         friendly = item.get("friendlyName") or ""
         url = f"{BASE_URL}/produto/{code}" + (f"/{friendly}" if friendly else "")
         old_price = item.get("oldPrice") or 0
+        images = item.get("images") or []
+        image_url = item.get("thumbnail")
+        if not image_url and images:
+            first_image = images[0]
+            image_url = first_image if isinstance(first_image, str) else first_image.get("url")
         offers.append(
             Offer(
                 store="kabum",
@@ -64,6 +71,7 @@ def offers_from_kabum_catalog(catalog: dict) -> list[Offer]:
                 list_price=Decimal(str(old_price)) if old_price else None,
                 sku=str(code or ""),
                 available=bool(item.get("available")),
+                image_url=image_url,
             )
         )
     return offers

@@ -14,11 +14,12 @@ import streamlit as st
 from sqlalchemy import func, select
 
 from app.alerts import latest_snapshots_by_store, run_alert_check
-from app.catalog import catalog_queries, discover_and_collect
+from app.catalog import catalog_queries, discover_and_collect, next_uncatalogued
 from app.collection import collect_product, collect_watchlist
 from app.config import get_settings
 from app.coupons import add_coupon, expire_coupons
 from app.db import SessionLocal, init_db
+from app.display import format_brl, pretty_title, store_label
 from app.matching import canonical_gtin
 from app.models import Alert, Coupon, Listing, PriceSnapshot, Product, WatchItem
 from app.search import search_all
@@ -58,6 +59,22 @@ st.markdown(
       }
       .badge-best {background: rgba(34, 197, 94, .15); color: #4ade80;}
       .badge-warn {background: rgba(245, 158, 11, .15); color: #fbbf24;}
+      .offer-row {
+        display: flex; align-items: center; gap: 14px;
+        background: #111827; border: 1px solid #263149; border-radius: 14px;
+        padding: 10px 14px; margin-bottom: 8px;
+      }
+      .offer-row.best {border-color: rgba(74, 222, 128, .55);}
+      .offer-img {
+        width: 54px; height: 54px; object-fit: contain; border-radius: 10px;
+        background: #fff; padding: 4px; flex-shrink: 0;
+      }
+      .offer-ph {background: #1e293b;}
+      .offer-main {flex: 1; min-width: 0;}
+      .offer-store {font-weight: 700; color: #f8fafc;}
+      .offer-meta {font-size: .78rem; color: #94a3b8;}
+      .offer-total {font-size: 1.12rem; font-weight: 800; color: #4ade80; white-space: nowrap;}
+      .offer-link {color: #38bdf8; text-decoration: none; font-weight: 600; white-space: nowrap;}
     </style>
     """,
     unsafe_allow_html=True,
@@ -127,8 +144,9 @@ def _search_all(query: str) -> list[dict]:
             session.close()
         return [
             {
-                "Loja": row.store,
-                "Produto": row.title,
+                "Foto": row.image,
+                "Loja": store_label(row.store),
+                "Produto": pretty_title(row.title),
                 "Preço": row.price,
                 "EAN": row.ean,
                 "Disponível": row.available,
@@ -165,10 +183,45 @@ def _monitor_offers(rows: list[dict]) -> int:
 
 
 def brl(value) -> str:
-    if value is None:
-        return "-"
-    text = f"{Decimal(str(value)):,.2f}"
-    return "R$ " + text.replace(",", "X").replace(".", ",").replace("X", ".")
+    return format_brl(value)
+
+
+def offer_rows_html(rows: list[dict]) -> str:
+    from html import escape
+
+    blocks = []
+    for position, row in enumerate(rows):
+        image = row.get("image") or ""
+        img = (
+            f'<img class="offer-img" src="{escape(image)}" />'
+            if image
+            else '<div class="offer-img offer-ph"></div>'
+        )
+        coupon = (
+            f"🎟️ {escape(row['coupon'])} · "
+            if row.get("coupon") not in (None, "-")
+            else ""
+        )
+        freight = (
+            f"frete {format_brl(row['freight'])} · "
+            if row.get("freight") is not None
+            else "frete n/d · "
+        )
+        tax = f"imposto {format_brl(row['tax'])} · " if row.get("tax") else ""
+        best_class = " best" if position == 0 else ""
+        blocks.append(
+            f'<div class="offer-row{best_class}">'
+            f"{img}"
+            f'<div class="offer-main">'
+            f'<div class="offer-store">{escape(store_label(row["store"]))}</div>'
+            f'<div class="offer-meta">{coupon}{freight}{tax}'
+            f"preço {format_brl(row['price'])}</div>"
+            f"</div>"
+            f'<div class="offer-total">{format_brl(row["total"])}</div>'
+            f'<a class="offer-link" href="{escape(row["url"] or "#")}" target="_blank">abrir</a>'
+            f"</div>"
+        )
+    return "".join(blocks)
 
 
 def _local_to_utc(day: date) -> datetime:
@@ -238,7 +291,7 @@ tab_products, tab_search, tab_catalog, tab_history, tab_alerts, tab_coupons = st
 # ---------------------------------------------------------------- produtos
 with tab_products:
     show_flash()
-    action_cols = st.columns([1.2, 1.2, 3])
+    action_cols = st.columns([1.2, 1.2, 1.4, 2])
     if action_cols[0].button("🔄 Atualizar preços agora", width="stretch"):
         with st.spinner("Coletando ofertas nas lojas..."):
             count = _collect()
@@ -248,6 +301,20 @@ with tab_products:
         with st.spinner("Avaliando regras e enviando alertas..."):
             count = _check_alerts()
         flash(f"{count} alerta(s) gerado(s).")
+        st.rerun()
+    if action_cols[2].button(
+        "🔎 Pesquisar mais produtos",
+        width="stretch",
+        help="Adiciona os próximos itens do catálogo que ainda não estão monitorados.",
+    ):
+        with db() as session:
+            pending = next_uncatalogued(session, 3)
+        if not pending:
+            flash("Todas as sugestões do catálogo já estão monitoradas.")
+        else:
+            with st.spinner(f"Pesquisando {len(pending)} produto(s) novo(s)..."):
+                added, collected = _discover(pending)
+            flash(f"{added} produto(s) novo(s) e {collected} oferta(s) coletada(s).")
         st.rerun()
 
     with st.expander("➕ Adicionar produto", expanded=False):
@@ -291,18 +358,23 @@ with tab_products:
             latest = latest_snapshots_by_store(session, product.id)
             rows = [
                 {
-                    "Loja": store,
-                    "Preço": float(snapshot.price),
-                    "Cupom": snapshot.coupon_code or "-",
-                    "Frete": (
+                    "store": store,
+                    "price": float(snapshot.price),
+                    "coupon": snapshot.coupon_code or "-",
+                    "freight": (
                         float(snapshot.shipping_cost)
                         if snapshot.shipping_cost is not None
                         else None
                     ),
-                    "Imposto": float(snapshot.tax_estimate),
-                    "Total": float(snapshot.total),
-                    "Oferta": (
+                    "tax": float(snapshot.tax_estimate),
+                    "total": float(snapshot.total),
+                    "url": (
                         snapshot.listing.url if snapshot.listing and snapshot.listing.url else None
+                    ),
+                    "image": (
+                        snapshot.listing.image_url
+                        if snapshot.listing and snapshot.listing.image_url
+                        else ""
                     ),
                 }
                 for store, snapshot in sorted(latest.items(), key=lambda item: item[1].total)
@@ -322,7 +394,7 @@ with tab_products:
     for card in cards:
         with st.container(border=True):
             head_cols = st.columns([3, 1.4, 1, 1])
-            head_cols[0].markdown(f"#### {card['name']}")
+            head_cols[0].markdown(f"#### {pretty_title(card['name'])}")
             head_cols[1].caption(
                 f"Alvo: {brl(card['target'])}" if card["target"] else "Sem preço alvo"
             )
@@ -345,22 +417,11 @@ with tab_products:
                 continue
             best = card["rows"][0]
             st.markdown(
-                f'<span class="badge badge-best">melhor: {best["Loja"]} · '
-                f"{brl(best['Total'])}</span>",
+                f'<span class="badge badge-best">melhor: {store_label(best["store"])} · '
+                f"{brl(best['total'])}</span>",
                 unsafe_allow_html=True,
             )
-            st.dataframe(
-                pd.DataFrame(card["rows"]),
-                hide_index=True,
-                width="stretch",
-                column_config={
-                    "Preço": st.column_config.NumberColumn(format="R$ %.2f"),
-                    "Frete": st.column_config.NumberColumn(format="R$ %.2f"),
-                    "Imposto": st.column_config.NumberColumn(format="R$ %.2f"),
-                    "Total": st.column_config.NumberColumn(format="R$ %.2f"),
-                    "Oferta": st.column_config.LinkColumn(display_text="abrir"),
-                },
-            )
+            st.markdown(offer_rows_html(card["rows"]), unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- busca
 with tab_search:
@@ -443,6 +504,7 @@ with tab_search:
             on_select="rerun",
             selection_mode="multi-row",
             column_config={
+                "Foto": st.column_config.ImageColumn("Foto", width="small"),
                 "Preço": st.column_config.NumberColumn(format="R$ %.2f"),
                 "Similaridade": st.column_config.ProgressColumn(
                     min_value=0, max_value=100, format="%.0f"
@@ -509,7 +571,9 @@ with tab_history:
             st.info("Cadastre um produto para ver o histórico.")
         else:
             choice = st.selectbox(
-                "Produto", products, format_func=lambda product: f"#{product.id} {product.name}"
+                "Produto",
+                products,
+                format_func=lambda product: f"#{product.id} {pretty_title(product.name)}",
             )
             stores = session.scalars(
                 select(Listing.store).where(Listing.product_id == choice.id).distinct()
@@ -583,7 +647,7 @@ with tab_alerts:
         status = "✅ enviado" if alert_row["sent"] else "⏳ pendente"
         icon = "🚨" if alert_row["rule"] == "discrepancia" else "📉"
         with st.expander(
-            f"{icon} {alert_row['product_name']} · "
+            f"{icon} {pretty_title(alert_row['product_name'])} · "
             f"{alert_row['created_at']:%d/%m %H:%M} · {status}"
         ):
             st.markdown(alert_row["message"], unsafe_allow_html=True)

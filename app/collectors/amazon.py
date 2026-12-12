@@ -45,6 +45,7 @@ def offers_from_amazon_html(html: str) -> list[Offer]:
             continue
         old_el = card.select_one(".a-text-price .a-offscreen")
         old_price = parse_brl(old_el.get_text()) if old_el else None
+        image_el = card.select_one("img.s-image")
         offers.append(
             Offer(
                 store="amazon",
@@ -54,6 +55,7 @@ def offers_from_amazon_html(html: str) -> list[Offer]:
                 list_price=old_price,
                 sku=asin,
                 available="Indispon" not in card.get_text(),
+                image_url=image_el.get("src") if image_el else None,
             )
         )
     return offers
