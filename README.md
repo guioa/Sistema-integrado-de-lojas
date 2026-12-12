@@ -76,6 +76,25 @@ Para a coleta automática funcionar, deixe o agendador rodando enquanto quiser.
 No Windows você pode criar uma Tarefa Agendada apontando para
 `rodar_agendador.bat` para ele iniciar junto com o sistema.
 
+## Aplicativo (.exe)
+
+O menu do aplicativo também abre sem empacotar: duplo clique em
+`iniciar_app.bat`.
+
+Para gerar o executável (o spec já está no repositório):
+
+```powershell
+pip install pyinstaller
+python -m PyInstaller SistemaLojas.spec
+```
+
+O executável sai em `dist\SistemaLojas.exe` e é portátil: o banco `data\precos.db`
+e o `.env` ficam na mesma pasta do `.exe`.
+
+Atenção: com o **Smart App Control** do Windows ativo, executáveis sem assinatura
+digital são bloqueados. Nesse caso use os atalhos `.bat` ou assine o executável
+com um certificado de code signing.
+
 ## Como funciona
 
 1. **Coleta** (`app/collectors/`): cada loja tem um adaptador com a mesma

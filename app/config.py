@@ -1,13 +1,25 @@
+import sys
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _base_dir() -> Path:
+    """Pasta do executável quando empacotado; diretório atual em desenvolvimento."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path.cwd()
+
+
+BASE_DIR = _base_dir()
 
 
 class Settings(BaseSettings):
     """Configuração carregada de .env (prefixo SIL_)."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(BASE_DIR / ".env"),
         env_file_encoding="utf-8",
         env_prefix="SIL_",
         extra="ignore",
